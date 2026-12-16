@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>连接状态监测</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f5f7fb;
+      --card: #ffffff;
+      --border: #e5e7eb;
+      --text: #111827;
+      --muted: #6b7280;
+      --ok: #16a34a;
+      --ok-bg: rgba(22, 163, 74, 0.12);
+      --timeout: #dc2626;
+      --timeout-bg: rgba(220, 38, 38, 0.12);
+      --pending: #d97706;
+      --pending-bg: rgba(217, 119, 6, 0.12);
+      --btn-bg: #111827;
+      --btn-text: #ffffff;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b1120;
+        --card: #111827;
+        --border: #1f2937;
+        --text: #f3f4f6;
+        --muted: #9ca3af;
+        --ok: #22c55e;
+        --ok-bg: rgba(34, 197, 94, 0.16);
+        --timeout: #ef4444;
+        --timeout-bg: rgba(239, 68, 68, 0.16);
+        --pending: #f59e0b;
+        --pending-bg: rgba(245, 158, 11, 0.16);
+        --btn-bg: #2563eb;
+        --btn-text: #ffffff;
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+
+    .card {
+      width: 100%;
+      max-width: 460px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 24px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.06);
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+
+    .title {
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 14px;
+      font-weight: 600;
+      transition: background-color 0.2s ease, color 0.2s ease;
+    }
+
+    .badge.pending {
+      background: var(--pending-bg);
+      color: var(--pending);
+    }
+
+    .badge.ok {
+      background: var(--ok-bg);
+      color: var(--ok);
+    }
+
+    .badge.timeout {
+      background: var(--timeout-bg);
+      color: var(--timeout);
+    }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .badge.pending .dot {
+      animation: pulse 1.2s infinite ease-in-out;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.35; transform: scale(0.8); }
+    }
+
+    .status-hero {
+      padding: 22px 18px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      text-align: center;
+      margin-bottom: 20px;
+    }
+
+    .status-label {
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+
+    .status-value {
+      font-size: 32px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+
+    .status-value.pending { color: var(--pending); }
+    .status-value.ok { color: var(--ok); }
+    .status-value.timeout { color: var(--timeout); }
+
+    .status-detail {
+      margin-top: 8px;
+      font-size: 13px;
+      color: var(--muted);
+      min-height: 18px;
+    }
+
+    .meta {
+      display: grid;
+      gap: 12px;
+      margin-bottom: 22px;
+      font-size: 13px;
+    }
+
+    .meta-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px dashed var(--border);
+    }
+
+    .meta-row:last-child {
+      padding-bottom: 0;
+      border-bottom: none;
+    }
+
+    .meta-key {
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+
+    .meta-val {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      word-break: break-all;
+      text-align: right;
+    }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .btn {
+      appearance: none;
+      border: none;
+      border-radius: 10px;
+      padding: 10px 18px;
+      background: var(--btn-bg);
+      color: var(--btn-text);
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity 0.15s ease;
+    }
+
+    .btn:hover { opacity: 0.9; }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    .toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="header">
+      <h1 class="title">当前连接状态</h1>
+      <span id="badge" class="badge pending">
+        <span class="dot"></span>
+        <span id="badge-text">检测中</span>
+      </span>
+    </div>
+
+    <section class="status-hero" aria-live="polite">
+      <div class="status-label">端侧实时连通性检测</div>
+      <div id="status-value" class="status-value pending">检测中...</div>
+      <div id="status-detail" class="status-detail">正在向当前域名发起探测请求</div>
+    </section>
+
+    <section class="meta">
+      <div class="meta-row">
+        <span class="meta-key">探测地址</span>
+        <span id="probe-url" class="meta-val">-</span>
+      </div>
+      <div class="meta-row">
+        <span class="meta-key">响应耗时</span>
+        <span id="latency" class="meta-val">-</span>
+      </div>
+      <div class="meta-row">
+        <span class="meta-key">最近检测</span>
+        <span id="checked-at" class="meta-val">-</span>
+      </div>
+    </section>
+
+    <div class="actions">
+      <button id="check-btn" class="btn" type="button">立即检测</button>
+      <label class="toggle">
+        <input id="auto-check" type="checkbox" checked />
+        <span>每 15 秒自动检测</span>
+      </label>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      var RAW_PATH = "__HEALTH_PATH__";
+      var HEALTH_PATH = RAW_PATH.charAt(0) === "/" ? RAW_PATH : "/healthz";
+      var TIMEOUT_MS = 5000;
+      var AUTO_INTERVAL_MS = 15000;
+
+      var badgeEl = document.getElementById("badge");
+      var badgeTextEl = document.getElementById("badge-text");
+      var statusValueEl = document.getElementById("status-value");
+      var statusDetailEl = document.getElementById("status-detail");
+      var probeUrlEl = document.getElementById("probe-url");
+      var latencyEl = document.getElementById("latency");
+      var checkedAtEl = document.getElementById("checked-at");
+      var checkBtn = document.getElementById("check-btn");
+      var autoCheckEl = document.getElementById("auto-check");
+
+      var baseUrl = window.location.origin + HEALTH_PATH;
+      probeUrlEl.textContent = baseUrl;
+
+      var timerId = null;
+      var inFlight = false;
+
+      function formatTime(date) {
+        return date.toLocaleTimeString("zh-CN", { hour12: false });
+      }
+
+      function setState(state, label, detail) {
+        badgeEl.className = "badge " + state;
+        badgeTextEl.textContent = label;
+        statusValueEl.className = "status-value " + state;
+        statusValueEl.textContent = label;
+        statusDetailEl.textContent = detail;
+      }
+
+      async function checkConnection() {
+        if (inFlight) return;
+        inFlight = true;
+        checkBtn.disabled = true;
+
+        var controller = new AbortController();
+        var timeoutHandle = setTimeout(function () {
+          controller.abort();
+        }, TIMEOUT_MS);
+
+        var startedAt = performance.now();
+        var requestUrl = baseUrl + (baseUrl.indexOf("?") === -1 ? "?" : "&") + "_t=" + Date.now();
+
+        try {
+          var response = await fetch(requestUrl, {
+            method: "GET",
+            cache: "no-store",
+            credentials: "omit",
+            headers: {
+              "Accept": "application/json",
+              "Cache-Control": "no-cache"
+            },
+            signal: controller.signal
+          });
+
+          var elapsed = Math.round(performance.now() - startedAt);
+          if (!response.ok) {
+            throw new Error("HTTP " + response.status);
+          }
+
+          var payload = await response.json();
+          if (!payload || payload.status !== "ok") {
+            throw new Error("响应校验异常");
+          }
+
+          setState("ok", "正常", "端侧请求成功，链路连通");
+          latencyEl.textContent = elapsed + " ms";
+        } catch (err) {
+          var elapsedFail = Math.round(performance.now() - startedAt);
+          if (err && err.name === "AbortError") {
+            setState("timeout", "超时", "超过 " + TIMEOUT_MS + " ms 未收到响应");
+            latencyEl.textContent = "> " + TIMEOUT_MS + " ms";
+          } else {
+            var reason = err && err.message ? err.message : "网络不可达";
+            setState("timeout", "超时", "请求失败（" + reason + "）");
+            latencyEl.textContent = elapsedFail + " ms";
+          }
+        } finally {
+          clearTimeout(timeoutHandle);
+          checkedAtEl.textContent = formatTime(new Date());
+          inFlight = false;
+          checkBtn.disabled = false;
+        }
+      }
+
+      function resetAutoTimer() {
+        if (timerId) {
+          clearInterval(timerId);
+          timerId = null;
+        }
+        if (autoCheckEl.checked) {
+          timerId = setInterval(checkConnection, AUTO_INTERVAL_MS);
+        }
+      }
+
+      checkBtn.addEventListener("click", checkConnection);
+      autoCheckEl.addEventListener("change", resetAutoTimer);
+
+      // 页面加载后由浏览器端主动发起首次探测
+      checkConnection();
+      resetAutoTimer();
+    })();
+  </script>
+</body>
+</html>

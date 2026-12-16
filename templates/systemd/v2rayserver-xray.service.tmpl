@@ -1,0 +1,15 @@
+[Unit]
+Description=V2RayServer Xray Core Service
+Documentation=https://xtls.github.io/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/xray run -c __PROJECT_DIR__/generated/config.json
+Restart=on-failure
+RestartSec=3s
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

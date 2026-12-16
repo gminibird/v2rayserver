@@ -1,0 +1,20 @@
+{
+	admin 127.0.0.1:2019
+__GLOBAL_EMAIL_LINE__
+}
+
+__DOMAIN__ {
+__TLS_BLOCK__
+	handle __HEALTH_PATH__ {
+		header Content-Type "application/json; charset=utf-8"
+		header Cache-Control "no-store, no-cache, must-revalidate"
+		respond `{"status":"ok"}` 200
+	}
+
+__PROXY_BLOCK__
+	handle {
+		encode zstd gzip
+		root * __SITE_DIR__
+		file_server
+	}
+}

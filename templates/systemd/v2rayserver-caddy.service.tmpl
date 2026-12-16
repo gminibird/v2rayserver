@@ -1,0 +1,21 @@
+[Unit]
+Description=V2RayServer Caddy Reverse Proxy Service
+Documentation=https://caddyserver.com/docs/
+After=network-online.target v2rayserver-xray.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+EnvironmentFile=-__PROJECT_DIR__/.env
+Environment=XDG_DATA_HOME=/var/lib/v2rayserver/caddy
+Environment=XDG_CONFIG_HOME=/var/lib/v2rayserver/caddy-config
+ExecStart=/usr/local/bin/caddy run --environ --config __PROJECT_DIR__/generated/Caddyfile --adapter caddyfile
+ExecReload=/usr/local/bin/caddy reload --config __PROJECT_DIR__/generated/Caddyfile --adapter caddyfile --force
+TimeoutStopSec=5s
+Restart=on-failure
+RestartSec=3s
+LimitNOFILE=1048576
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target

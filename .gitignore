@@ -1,0 +1,9 @@
+# Runtime configuration & secrets (NEVER commit to GitHub)
+.env
+generated/
+output/
+certs/*.pem
+certs/*.key
+certs/*.crt
+.DS_Store
+*.log
