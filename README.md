@@ -6,7 +6,7 @@
 
 - **一行命令部署与运维**：自动下载官方 `Xray-core` 与 `Caddy 2` 单文件二进制、注册 systemd 服务并默认开启 Linux TCP BBR 加速，无需手写配置。
 - **全面兼容 Cloudflare CDN**：
-  - 支持 4 种 CDN 兼容协议：`vless-ws`（默认）、`vmess-ws`、`vless-grpc`、`trojan-ws`。
+  - 支持 5 种 CDN 兼容协议：`vless-xhttp`（推荐，Xray 新一代 HTTP/2 多路复用，不触发 CF gRPC 拦截）、`vless-ws`（默认，老客户端最通用）、`vmess-ws`、`vless-grpc`、`trojan-ws`。
   - 支持 3 种 TLS 证书模式：`auto`（自动 ACME）、`origin`（Cloudflare 15 年源站证书）、`cf-dns`（Cloudflare DNS-01 全自动签发）。
   - 支持 **Cloudflare 优选 IP / 优选域名**（`--cdn-host`），连接地址走优选节点、Host/SNI 自动保持原域名。
 - **一键换域名**：执行 `sudo v2rayserver domain new.example.com`，自动更新配置、热重载 Caddy 签发新证书并刷新客户端链接与二维码。
@@ -110,7 +110,7 @@ curl -fsSL https://raw.githubusercontent.com/gminibird/v2rayserver/main/install.
 ```bash
 sudo v2rayserver info                    # 重新打印导入链接、终端二维码和状态页地址
 sudo v2rayserver domain new.example.com  # 一键换域名（保留 UUID，自动热重载签发新证书）
-sudo v2rayserver protocol vmess-ws       # 一键切换协议 (vless-ws|vmess-ws|vless-grpc|trojan-ws)
+sudo v2rayserver protocol vless-xhttp    # 一键切换协议 (vless-xhttp|vless-ws|vmess-ws|vless-grpc|trojan-ws)
 sudo v2rayserver cdn cf.example.com      # 设置 Cloudflare 优选 IP/域名并刷新二维码
 sudo v2rayserver cdn reset               # 恢复直连默认域名
 sudo v2rayserver tls cf-dns --cf-token x # 切换 TLS 证书模式 (auto|origin|cf-dns)

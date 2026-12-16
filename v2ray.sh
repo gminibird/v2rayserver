@@ -160,6 +160,8 @@ PROTOCOL="vless-ws"
 TLS_MODE="auto"
 UUID=""
 WS_PATH=""
+XHTTP_PATH=""
+XHTTP_MODE="auto"
 GRPC_SERVICE=""
 HEALTH_PATH="/healthz"
 CLIENT_HOST=""
@@ -181,6 +183,7 @@ load_env() {
 ensure_defaults() {
   PROTOCOL="${PROTOCOL:-vless-ws}"
   TLS_MODE="${TLS_MODE:-auto}"
+  XHTTP_MODE="${XHTTP_MODE:-auto}"
   HEALTH_PATH="${HEALTH_PATH:-/healthz}"
   WS_EARLY_DATA="${WS_EARLY_DATA:-0}"
   ORIGIN_CERT_FILE="${ORIGIN_CERT_FILE:-certs/origin.pem}"
@@ -192,6 +195,9 @@ ensure_defaults() {
   fi
   if [ -z "${WS_PATH:-}" ]; then
     WS_PATH="/ws-$(generate_random_token 10)"
+  fi
+  if [ -z "${XHTTP_PATH:-}" ]; then
+    XHTTP_PATH="/xh-$(generate_random_token 10)"
   fi
   if [ -z "${GRPC_SERVICE:-}" ]; then
     GRPC_SERVICE="grpc-$(generate_random_token 10)"
@@ -207,8 +213,13 @@ validate_config() {
   fi
 
   case "$PROTOCOL" in
-    vless-ws|vmess-ws|vless-grpc|trojan-ws) ;;
-    *) die "Unsupported protocol: $PROTOCOL (allowed: vless-ws, vmess-ws, vless-grpc, trojan-ws)" ;;
+    vless-xhttp|vless-ws|vmess-ws|vless-grpc|trojan-ws) ;;
+    *) die "Unsupported protocol: $PROTOCOL (allowed: vless-xhttp, vless-ws, vmess-ws, vless-grpc, trojan-ws)" ;;
+  esac
+
+  case "$XHTTP_MODE" in
+    auto|packet-up|stream-up|stream-one) ;;
+    *) die "Unsupported XHTTP_MODE: $XHTTP_MODE (allowed: auto, packet-up, stream-up, stream-one)" ;;
   esac
 
   case "$TLS_MODE" in
@@ -219,11 +230,14 @@ validate_config() {
   if [[ "$WS_PATH" != /* ]] || [[ "$WS_PATH" =~ [[:space:]] ]]; then
     die "WS_PATH must start with / and contain no whitespace: $WS_PATH"
   fi
+  if [[ "$XHTTP_PATH" != /* ]] || [[ "$XHTTP_PATH" =~ [[:space:]] ]]; then
+    die "XHTTP_PATH must start with / and contain no whitespace: $XHTTP_PATH"
+  fi
   if [[ "$HEALTH_PATH" != /* ]] || [[ "$HEALTH_PATH" =~ [[:space:]] ]]; then
     die "HEALTH_PATH must start with / and contain no whitespace: $HEALTH_PATH"
   fi
-  if [ "$HEALTH_PATH" = "$WS_PATH" ]; then
-    die "HEALTH_PATH cannot be the same as WS_PATH"
+  if [ "$HEALTH_PATH" = "$WS_PATH" ] || [ "$HEALTH_PATH" = "$XHTTP_PATH" ]; then
+    die "HEALTH_PATH cannot be the same as proxy path"
   fi
   if [[ ! "$GRPC_SERVICE" =~ ^[A-Za-z0-9._-]+$ ]]; then
     die "Invalid GRPC_SERVICE (letters, digits, ., _, - only): $GRPC_SERVICE"
@@ -273,6 +287,8 @@ PROTOCOL=$(printf '%q' "$PROTOCOL")
 TLS_MODE=$(printf '%q' "$TLS_MODE")
 UUID=$(printf '%q' "$UUID")
 WS_PATH=$(printf '%q' "$WS_PATH")
+XHTTP_PATH=$(printf '%q' "$XHTTP_PATH")
+XHTTP_MODE=$(printf '%q' "$XHTTP_MODE")
 GRPC_SERVICE=$(printf '%q' "$GRPC_SERVICE")
 HEALTH_PATH=$(printf '%q' "$HEALTH_PATH")
 CLIENT_HOST=$(printf '%q' "$CLIENT_HOST")
@@ -312,6 +328,7 @@ render_xray_config() {
     line="${line//__INTERNAL_PORT__/$INTERNAL_PORT}"
     line="${line//__UUID__/$UUID}"
     line="${line//__WS_PATH__/$WS_PATH}"
+    line="${line//__XHTTP_PATH__/$XHTTP_PATH}"
     line="${line//__GRPC_SERVICE__/$GRPC_SERVICE}"
     printf '%s\n' "$line" >>"$out"
   done <"$tmpl"
@@ -376,6 +393,18 @@ EOF
         cat >>"$out" <<EOF
 	@proxy {
 		path /${GRPC_SERVICE}/*
+	}
+	handle @proxy {
+		reverse_proxy h2c://127.0.0.1:${INTERNAL_PORT} {
+			flush_interval -1
+		}
+	}
+
+EOF
+      elif [ "$PROTOCOL" = "vless-xhttp" ]; then
+        cat >>"$out" <<EOF
+	@proxy {
+		path ${XHTTP_PATH} ${XHTTP_PATH}/*
 	}
 	handle @proxy {
 		reverse_proxy h2c://127.0.0.1:${INTERNAL_PORT} {
@@ -464,6 +493,12 @@ build_share_url() {
   enc_remark="$(urlencode "$remark")"
 
   case "$PROTOCOL" in
+    vless-xhttp)
+      local enc_path
+      enc_path="$(urlencode "$XHTTP_PATH")"
+      printf 'vless://%s@%s:443?encryption=none&security=tls&sni=%s&alpn=h2&fp=chrome&type=xhttp&host=%s&path=%s&mode=%s#%s' \
+        "$UUID" "$host" "$DOMAIN" "$DOMAIN" "$enc_path" "$XHTTP_MODE" "$enc_remark"
+      ;;
     vless-ws)
       local ws_path_client enc_path
       ws_path_client="$(effective_ws_client_path)"
@@ -507,6 +542,12 @@ build_clash_yaml() {
   ws_path_client="$(effective_ws_client_path)"
 
   case "$PROTOCOL" in
+    vless-xhttp)
+      cat <<EOF
+# XHTTP is natively supported by Xray-core clients (v2rayN / v2rayNG / Shadowrocket).
+# Import the vless:// Share URL above directly in your Xray client.
+EOF
+      ;;
     vless-ws)
       cat <<EOF
 - name: "${remark}"
@@ -588,6 +629,8 @@ render_client_info() {
   remark="$(effective_remark)"
   if [ "$PROTOCOL" = "vless-grpc" ]; then
     transport_detail="gRPC ServiceName: ${GRPC_SERVICE}"
+  elif [ "$PROTOCOL" = "vless-xhttp" ]; then
+    transport_detail="XHTTP Path/Mode:  ${XHTTP_PATH} (mode=${XHTTP_MODE})"
   else
     transport_detail="WebSocket Path:   $(effective_ws_client_path)"
   fi
@@ -662,6 +705,8 @@ show_info() {
   printf "  UUID / Password   : %s\n" "$UUID"
   if [ "$PROTOCOL" = "vless-grpc" ]; then
     printf "  gRPC ServiceName  : %s\n" "$GRPC_SERVICE"
+  elif [ "$PROTOCOL" = "vless-xhttp" ]; then
+    printf "  XHTTP Path        : %s (mode=%s)\n" "$XHTTP_PATH" "$XHTTP_MODE"
   else
     printf "  WebSocket Path    : %s\n" "$(effective_ws_client_path)"
   fi
@@ -682,6 +727,8 @@ show_info() {
   fi
   if [ "$PROTOCOL" = "vless-grpc" ]; then
     printf "  4. Cloudflare Network : Enable gRPC\n"
+  elif [ "$PROTOCOL" = "vless-xhttp" ]; then
+    printf "  4. Cloudflare Network : HTTP/2 (enabled by default; no gRPC required)\n"
   else
     printf "  4. Cloudflare Network : Enable WebSockets\n"
   fi
@@ -915,6 +962,8 @@ parse_common_flags() {
       --health-path)  HEALTH_PATH="${2:?--health-path requires a value}"; shift 2 ;;
       --uuid)         UUID="${2:?--uuid requires a value}"; shift 2 ;;
       --ws-path)      WS_PATH="${2:?--ws-path requires a value}"; shift 2 ;;
+      --xhttp-path)   XHTTP_PATH="${2:?--xhttp-path requires a value}"; shift 2 ;;
+      --xhttp-mode)   XHTTP_MODE="${2:?--xhttp-mode requires a value}"; shift 2 ;;
       --grpc-service) GRPC_SERVICE="${2:?--grpc-service requires a value}"; shift 2 ;;
       --early-data)   WS_EARLY_DATA="${2:?--early-data requires a value}"; shift 2 ;;
       --remark)       NODE_REMARK="${2:?--remark requires a value}"; shift 2 ;;
@@ -932,6 +981,7 @@ parse_common_flags() {
   if [ "$RESET_SECRETS" = "true" ]; then
     UUID="$(generate_uuid)"
     WS_PATH="/ws-$(generate_random_token 10)"
+    XHTTP_PATH="/xh-$(generate_random_token 10)"
     GRPC_SERVICE="grpc-$(generate_random_token 10)"
   fi
 }
@@ -994,10 +1044,12 @@ cmd_protocol() {
   require_root "protocol"
   require_linux_systemd
   local new_proto="${1:-}"
-  [ -n "$new_proto" ] || die "Usage: sudo v2rayserver protocol <vless-ws|vmess-ws|vless-grpc|trojan-ws>"
+  [ -n "$new_proto" ] || die "Usage: sudo v2rayserver protocol <vless-xhttp|vless-ws|vmess-ws|vless-grpc|trojan-ws> [opts]"
+  shift
 
   load_env
   PROTOCOL="$new_proto"
+  parse_common_flags "$@"
   ensure_defaults
   validate_config
   validate_tls_requirements
@@ -1168,7 +1220,7 @@ Usage:
 Commands:
   up --domain <host> [opts]    Install binaries, render configs, start services, print URL & QR
   domain <new.domain.com>      Switch domain and reload Caddy for new HTTPS cert
-  protocol <proto>             Switch protocol (vless-ws | vmess-ws | vless-grpc | trojan-ws)
+  protocol <proto>             Switch protocol (vless-xhttp | vless-ws | vmess-ws | vless-grpc | trojan-ws)
   tls <mode> [opts]            Switch TLS mode (auto | origin | cf-dns)
   cdn <host-or-ip|reset>       Set/reset preferred Cloudflare host/IP for client links
   info                         Show share URL, QR code, and Clash Meta YAML
@@ -1181,7 +1233,8 @@ Commands:
 
 Common options:
   --domain <host>              Your domain name (required on first run)
-  --protocol <name>            vless-ws (default) | vmess-ws | vless-grpc | trojan-ws
+  --protocol <name>            vless-xhttp | vless-ws (default) | vmess-ws | vless-grpc | trojan-ws
+  --xhttp-mode <mode>          XHTTP client mode: auto (default) | packet-up | stream-up
   --tls-mode <mode>            auto (default) | origin | cf-dns
   --cdn-host <host/ip>         Cloudflare preferred IP or domain (optional)
   --health-path <path>         Client-side status probe path (default /healthz)

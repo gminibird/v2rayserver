@@ -27,8 +27,8 @@ rm -rf "$TMP_WORK/repo/.env" "$TMP_WORK/repo/generated" "$TMP_WORK/repo/output"
 
 SCRIPT="$TMP_WORK/repo/v2ray.sh"
 
-echo "==> 2. Testing all 4 protocols x 3 TLS modes..."
-for proto in vless-ws vmess-ws vless-grpc trojan-ws; do
+echo "==> 2. Testing all 5 protocols x 3 TLS modes..."
+for proto in vless-xhttp vless-ws vmess-ws vless-grpc trojan-ws; do
   for tls in auto origin cf-dns; do
     extra_args=()
     if [ "$tls" = "cf-dns" ]; then
@@ -66,8 +66,8 @@ for proto in vless-ws vmess-ws vless-grpc trojan-ws; do
       cf-dns) grep -q 'dns cloudflare {env.CF_API_TOKEN}' "$caddy" || fail "Missing cf-dns directive" ;;
       auto)   grep -q 'dns cloudflare' "$caddy" && fail "Unexpected cf-dns in auto mode" ;;
     esac
-    if [ "$proto" = "vless-grpc" ]; then
-      grep -q 'reverse_proxy h2c://127.0.0.1:' "$caddy" || fail "Missing h2c reverse_proxy for gRPC"
+    if [ "$proto" = "vless-grpc" ] || [ "$proto" = "vless-xhttp" ]; then
+      grep -q 'reverse_proxy h2c://127.0.0.1:' "$caddy" || fail "Missing h2c reverse_proxy for $proto"
     else
       grep -q 'reverse_proxy 127.0.0.1:' "$caddy" || fail "Missing WS reverse_proxy"
     fi
@@ -79,6 +79,10 @@ for proto in vless-ws vmess-ws vless-grpc trojan-ws; do
 
     # Validate share URL & CDN host separation
     case "$proto" in
+      vless-xhttp)
+        grep -qE '^vless://.+@cf\.preferred\.example:443\?.*sni=node\.example\.com.*alpn=h2.*type=xhttp.*host=node\.example\.com.*mode=auto' "$info" \
+          || fail "Invalid vless-xhttp URL"
+        ;;
       vless-ws)
         grep -qE '^vless://.+@cf\.preferred\.example:443\?.*sni=node\.example\.com.*host=node\.example\.com.*%3Fed%3D2048' "$info" \
           || fail "Invalid vless-ws URL"
