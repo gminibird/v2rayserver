@@ -487,7 +487,7 @@ build_share_url() {
     vless-grpc)
       local enc_service
       enc_service="$(urlencode "$GRPC_SERVICE")"
-      printf 'vless://%s@%s:443?encryption=none&security=tls&sni=%s&fp=chrome&type=grpc&serviceName=%s&mode=gun#%s' \
+      printf 'vless://%s@%s:443?encryption=none&security=tls&sni=%s&alpn=h2&fp=chrome&type=grpc&serviceName=%s&mode=gun#%s' \
         "$UUID" "$host" "$DOMAIN" "$enc_service" "$enc_remark"
       ;;
     trojan-ws)
