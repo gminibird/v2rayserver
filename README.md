@@ -4,7 +4,7 @@
 
 ## 核心特性
 
-- **一行命令部署与运维**：自动下载官方 `Xray-core` 与 `Caddy 2` 单文件二进制并注册 systemd 服务，无需手写配置。
+- **一行命令部署与运维**：自动下载官方 `Xray-core` 与 `Caddy 2` 单文件二进制、注册 systemd 服务并默认开启 Linux TCP BBR 加速，无需手写配置。
 - **全面兼容 Cloudflare CDN**：
   - 支持 4 种 CDN 兼容协议：`vless-ws`（默认）、`vmess-ws`、`vless-grpc`、`trojan-ws`。
   - 支持 3 种 TLS 证书模式：`auto`（自动 ACME）、`origin`（Cloudflare 15 年源站证书）、`cf-dns`（Cloudflare DNS-01 全自动签发）。

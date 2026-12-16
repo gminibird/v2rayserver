@@ -902,6 +902,7 @@ apply_and_start_services() {
 parse_common_flags() {
   RESET_SECRETS="false"
   SETUP_SWAP="false"
+  SKIP_BBR="false"
 
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -922,6 +923,7 @@ parse_common_flags() {
       --origin-key)   ORIGIN_KEY_FILE="${2:?--origin-key requires a value}"; shift 2 ;;
       --reset)        RESET_SECRETS="true"; shift ;;
       --setup-swap)   SETUP_SWAP="true"; shift ;;
+      --no-bbr)       SKIP_BBR="true"; shift ;;
       -h|--help)      usage; exit 0 ;;
       *)              die "Unknown option: $1 (run with --help)" ;;
     esac
@@ -944,6 +946,9 @@ cmd_up() {
   validate_tls_requirements
 
   check_lightsail_memory "$SETUP_SWAP"
+  if [ "$SKIP_BBR" != "true" ]; then
+    enable_bbr
+  fi
   install_system_deps
   check_ports
   install_xray "false"
@@ -1094,9 +1099,11 @@ cmd_update() {
   log_ok "Updated Xray-core and Caddy to latest versions"
 }
 
-cmd_bbr() {
-  require_root "bbr"
-  require_linux_systemd
+enable_bbr() {
+  if ! command -v sysctl >/dev/null 2>&1; then
+    log_warn "sysctl not found; skipping TCP BBR setup"
+    return 0
+  fi
 
   local current
   current="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo unknown)"
@@ -1110,7 +1117,7 @@ cmd_bbr() {
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
 EOF
-  sysctl --system >/dev/null
+  sysctl --system >/dev/null 2>&1 || true
 
   current="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo unknown)"
   if [ "$current" = "bbr" ]; then
@@ -1118,6 +1125,12 @@ EOF
   else
     log_warn "Current congestion control is ${current}; kernel upgrade or reboot may be needed"
   fi
+}
+
+cmd_bbr() {
+  require_root "bbr"
+  require_linux_systemd
+  enable_bbr
 }
 
 cmd_uninstall() {
@@ -1178,6 +1191,7 @@ Common options:
   --remark <name>              Custom node remark
   --reset                      Regenerate random UUID and paths
   --setup-swap                 Create 1GB swapfile on low-memory Lightsail instances
+  --no-bbr                     Skip enabling TCP BBR during 'up'
 
 Examples:
   sudo ./v2ray.sh up --domain bytefly.fyi
