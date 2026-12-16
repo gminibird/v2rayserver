@@ -30,6 +30,16 @@ SYSTEMD_DIR="/etc/systemd/system"
 XRAY_SERVICE="v2rayserver-xray.service"
 CADDY_SERVICE="v2rayserver-caddy.service"
 
+# Global temp dir cleanup (safe with set -u across all bash versions)
+CLEANUP_DIRS=()
+cleanup_tmp_dirs() {
+  local d
+  for d in ${CLEANUP_DIRS[@]+"${CLEANUP_DIRS[@]}"}; do
+    [ -n "$d" ] && rm -rf "$d"
+  done
+}
+trap cleanup_tmp_dirs EXIT
+
 # Colors (disabled if stdout is not a tty)
 if [ -t 1 ]; then
   C_RED='\033[0;31m'
@@ -51,16 +61,16 @@ die()       { log_error "$*"; exit 1; }
 
 require_root() {
   if [ "${EUID:-$(id -u)}" -ne 0 ]; then
-    die "请使用 root 或 sudo 运行此命令（例如：sudo $0 $*）"
+    die "Please run as root or with sudo (e.g. sudo $0 $*)"
   fi
 }
 
 require_linux_systemd() {
   if [ "$(uname -s)" != "Linux" ]; then
-    die "服务安装与启动仅支持 Linux 服务器（本地测试请使用 ./v2ray.sh render 或 ./v2ray.sh info）"
+    die "Service installation requires Linux (use './v2ray.sh render' or './v2ray.sh info' for local testing)"
   fi
   if ! command -v systemctl >/dev/null 2>&1; then
-    die "当前系统未检测到 systemd，无法管理后台服务"
+    die "systemd not found on this host"
   fi
 }
 
@@ -70,7 +80,7 @@ detect_arch() {
   case "$machine" in
     x86_64|amd64)   printf "amd64" ;;
     aarch64|arm64)  printf "arm64" ;;
-    *)              die "暂不支持的 CPU 架构: $machine" ;;
+    *)              die "Unsupported CPU architecture: $machine" ;;
   esac
 }
 
@@ -91,7 +101,6 @@ generate_uuid() {
     python3 -c 'import uuid; print(uuid.uuid4())'
     return
   fi
-  # Pure fallback via /dev/urandom + od
   local hex
   hex="$(od -x /dev/urandom 2>/dev/null | head -n 1 | awk '{OFS=""; print $2,$3,$4,$5,$6,$7,$8,$9}')"
   printf '%s-%s-4%s-a%s-%s\n' \
@@ -191,39 +200,39 @@ ensure_defaults() {
 
 validate_config() {
   if [ -z "${DOMAIN:-}" ]; then
-    die "请提供域名，例如：--domain proxy.example.com"
+    die "Missing domain. Pass --domain your.domain.com"
   fi
   if ! [[ "$DOMAIN" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]]; then
-    die "域名格式无效: $DOMAIN（请不要带 https:// 或路径）"
+    die "Invalid domain format: $DOMAIN (do not include https:// or path)"
   fi
 
   case "$PROTOCOL" in
     vless-ws|vmess-ws|vless-grpc|trojan-ws) ;;
-    *) die "不支持的协议: $PROTOCOL（可选: vless-ws, vmess-ws, vless-grpc, trojan-ws）" ;;
+    *) die "Unsupported protocol: $PROTOCOL (allowed: vless-ws, vmess-ws, vless-grpc, trojan-ws)" ;;
   esac
 
   case "$TLS_MODE" in
     auto|origin|cf-dns) ;;
-    *) die "不支持的 TLS 模式: $TLS_MODE（可选: auto, origin, cf-dns）" ;;
+    *) die "Unsupported TLS mode: $TLS_MODE (allowed: auto, origin, cf-dns)" ;;
   esac
 
   if [[ "$WS_PATH" != /* ]] || [[ "$WS_PATH" =~ [[:space:]] ]]; then
-    die "WS_PATH 必须以 / 开头且不能包含空白字符: $WS_PATH"
+    die "WS_PATH must start with / and contain no whitespace: $WS_PATH"
   fi
   if [[ "$HEALTH_PATH" != /* ]] || [[ "$HEALTH_PATH" =~ [[:space:]] ]]; then
-    die "HEALTH_PATH 必须以 / 开头且不能包含空白字符: $HEALTH_PATH"
+    die "HEALTH_PATH must start with / and contain no whitespace: $HEALTH_PATH"
   fi
   if [ "$HEALTH_PATH" = "$WS_PATH" ]; then
-    die "HEALTH_PATH 不能与 WS_PATH 相同"
+    die "HEALTH_PATH cannot be the same as WS_PATH"
   fi
   if [[ ! "$GRPC_SERVICE" =~ ^[A-Za-z0-9._-]+$ ]]; then
-    die "GRPC_SERVICE 只能包含字母、数字、点、下划线和连字符: $GRPC_SERVICE"
+    die "Invalid GRPC_SERVICE (letters, digits, ., _, - only): $GRPC_SERVICE"
   fi
   if ! [[ "$INTERNAL_PORT" =~ ^[0-9]+$ ]] || [ "$INTERNAL_PORT" -lt 1024 ] || [ "$INTERNAL_PORT" -gt 65535 ]; then
-    die "INTERNAL_PORT 必须在 1024-65535 之间: $INTERNAL_PORT"
+    die "INTERNAL_PORT must be between 1024 and 65535: $INTERNAL_PORT"
   fi
   if ! [[ "$WS_EARLY_DATA" =~ ^[0-9]+$ ]]; then
-    die "WS_EARLY_DATA 必须是非负整数: $WS_EARLY_DATA"
+    die "WS_EARLY_DATA must be a non-negative integer: $WS_EARLY_DATA"
   fi
 }
 
@@ -242,14 +251,14 @@ validate_tls_requirements() {
     cert_abs="$(resolve_cert_path "$ORIGIN_CERT_FILE")"
     key_abs="$(resolve_cert_path "$ORIGIN_KEY_FILE")"
     if [ ! -f "$cert_abs" ] || [ ! -f "$key_abs" ]; then
-      die "TLS_MODE=origin 需要 Cloudflare 源站证书文件：
-  证书: $cert_abs
-  私钥: $key_abs
-请在 Cloudflare 控制台 (SSL/TLS -> Origin Server -> Create Certificate) 生成并保存上述两个文件。"
+      die "TLS_MODE=origin requires Cloudflare Origin Certificate files:
+  Cert: $cert_abs
+  Key:  $key_abs
+Generate them in Cloudflare Dashboard (SSL/TLS -> Origin Server -> Create Certificate)."
     fi
   elif [ "$TLS_MODE" = "cf-dns" ]; then
     if [ -z "${CF_API_TOKEN:-}" ]; then
-      die "TLS_MODE=cf-dns 需要设置 Cloudflare API Token（通过 --cf-token 或 .env 中的 CF_API_TOKEN）"
+      die "TLS_MODE=cf-dns requires CF_API_TOKEN (pass --cf-token or set it in .env)"
     fi
   fi
 }
@@ -295,7 +304,7 @@ render_all() {
 render_xray_config() {
   local tmpl="$PROJECT_DIR/templates/xray/${PROTOCOL}.json.tmpl"
   local out="$GENERATED_DIR/config.json"
-  [ -f "$tmpl" ] || die "找不到 Xray 模板: $tmpl"
+  [ -f "$tmpl" ] || die "Xray template not found: $tmpl"
 
   local line
   : >"$out"
@@ -312,7 +321,7 @@ render_xray_config() {
 render_site_html() {
   local tmpl="$PROJECT_DIR/site/index.html"
   local out="$GENERATED_SITE_DIR/index.html"
-  [ -f "$tmpl" ] || die "找不到静态页面模板: $tmpl"
+  [ -f "$tmpl" ] || die "Static page template not found: $tmpl"
 
   local line
   : >"$out"
@@ -326,7 +335,7 @@ render_site_html() {
 render_caddyfile() {
   local tmpl="$PROJECT_DIR/templates/Caddyfile.tmpl"
   local out="$GENERATED_DIR/Caddyfile"
-  [ -f "$tmpl" ] || die "找不到 Caddyfile 模板: $tmpl"
+  [ -f "$tmpl" ] || die "Caddyfile template not found: $tmpl"
 
   local cert_abs key_abs
   cert_abs="$(resolve_cert_path "$ORIGIN_CERT_FILE")"
@@ -585,24 +594,24 @@ render_client_info() {
 
   cat >"$CLIENT_INFO_FILE" <<EOF
 ========================================================================
-V2RayServer 客户端接入信息
+V2RayServer Client Connection Info
 ========================================================================
-域名 (Host/SNI):  ${DOMAIN}
-连接地址 (Server): ${host}:443
-协议 (Protocol):  ${PROTOCOL}
-TLS 模式:         ${TLS_MODE}
-UUID / 密码:      ${UUID}
+Domain (Host/SNI): ${DOMAIN}
+Server Address:    ${host}:443
+Protocol:          ${PROTOCOL}
+TLS Mode:          ${TLS_MODE}
+UUID / Password:   ${UUID}
 ${transport_detail}
-状态检测页面:     https://${DOMAIN}/
-健康检查接口:     https://${DOMAIN}${HEALTH_PATH}
+Status Page:       https://${DOMAIN}/
+Health Endpoint:   https://${DOMAIN}${HEALTH_PATH}
 
 ------------------------------------------------------------------------
-标准导入链接 (v2rayN / v2rayNG / Shadowrocket / Nekoray):
+Share URL (v2rayN / v2rayNG / Shadowrocket / Nekoray):
 ------------------------------------------------------------------------
 ${url}
 
 ------------------------------------------------------------------------
-Clash Meta (Mihomo) 节点配置片段:
+Clash Meta (Mihomo) Proxy Snippet:
 ------------------------------------------------------------------------
 $(build_clash_yaml)
 EOF
@@ -612,7 +621,9 @@ EOF
 print_qrcode() {
   local data="$1"
   if command -v qrencode >/dev/null 2>&1; then
-    qrencode -t ANSIUTF8 -m 1 "$data"
+    # Use ANSI background blocks so browser SSH terminals (e.g. AWS Lightsail)
+    # render a clean scannable QR code without requiring UTF-8 block glyphs.
+    qrencode -t ANSI -m 1 "$data"
     return 0
   fi
   if command -v python3 >/dev/null 2>&1 && python3 -c "import qrcode" >/dev/null 2>&1; then
@@ -625,14 +636,14 @@ qr.print_ascii(invert=True)
 PY
     return 0
   fi
-  log_warn "未安装 qrencode，跳过终端二维码渲染（可执行 apt/dnf install -y qrencode 后运行 v2rayserver info 查看二维码）"
+  log_warn "qrencode not found; skipping QR code (install qrencode and run 'sudo v2rayserver info')"
   return 0
 }
 
 show_info() {
   load_env
   if [ -z "${DOMAIN:-}" ]; then
-    die "尚未初始化配置，请先执行：sudo $0 up --domain your.domain.com"
+    die "Not initialized yet. Run: sudo $0 up --domain your.domain.com"
   fi
   ensure_defaults
   validate_config
@@ -643,38 +654,38 @@ show_info() {
   url="$(build_share_url)"
   host="$(effective_client_host)"
 
-  printf "\n${C_BOLD}${C_GREEN}================ 客户端接入信息 ================${C_RESET}\n"
-  printf "  域名 (Host/SNI) : %s\n" "$DOMAIN"
-  printf "  连接地址        : %s:443\n" "$host"
-  printf "  协议            : %s\n" "$PROTOCOL"
-  printf "  TLS 模式        : %s\n" "$TLS_MODE"
-  printf "  UUID / 密码     : %s\n" "$UUID"
+  printf "\n${C_BOLD}${C_GREEN}================ Client Connection Info ================${C_RESET}\n"
+  printf "  Domain (Host/SNI) : %s\n" "$DOMAIN"
+  printf "  Server Address    : %s:443\n" "$host"
+  printf "  Protocol          : %s\n" "$PROTOCOL"
+  printf "  TLS Mode          : %s\n" "$TLS_MODE"
+  printf "  UUID / Password   : %s\n" "$UUID"
   if [ "$PROTOCOL" = "vless-grpc" ]; then
-    printf "  gRPC Service    : %s\n" "$GRPC_SERVICE"
+    printf "  gRPC ServiceName  : %s\n" "$GRPC_SERVICE"
   else
-    printf "  WS Path         : %s\n" "$(effective_ws_client_path)"
+    printf "  WebSocket Path    : %s\n" "$(effective_ws_client_path)"
   fi
-  printf "  状态检测页      : https://%s/\n" "$DOMAIN"
-  printf "  健康检查接口    : https://%s%s\n" "$DOMAIN" "$HEALTH_PATH"
-  printf "\n${C_BOLD}${C_CYAN}分享链接（直接复制导入客户端）:${C_RESET}\n%s\n\n" "$url"
+  printf "  Status Page       : https://%s/\n" "$DOMAIN"
+  printf "  Health Endpoint   : https://%s%s\n" "$DOMAIN" "$HEALTH_PATH"
+  printf "\n${C_BOLD}${C_CYAN}Share URL (copy to import):${C_RESET}\n%s\n\n" "$url"
 
-  printf "${C_BOLD}${C_CYAN}客户端扫码接入:${C_RESET}\n"
+  printf "${C_BOLD}${C_CYAN}QR Code (scan with client):${C_RESET}\n"
   print_qrcode "$url"
 
-  printf "\n${C_BOLD}${C_CYAN}Cloudflare & AWS Lightsail 核对清单:${C_RESET}\n"
-  printf "  1. Lightsail 防火墙: 已放行 TCP 80 与 TCP 443（可在控制台 Networking -> IPv4 Firewall 添加）\n"
-  printf "  2. Cloudflare DNS : %s 的 A 记录指向本机公网 IP\n" "$DOMAIN"
+  printf "\n${C_BOLD}${C_CYAN}Cloudflare & AWS Lightsail Checklist:${C_RESET}\n"
+  printf "  1. Lightsail Firewall : Allow TCP 80 and TCP 443 (Networking -> IPv4 Firewall)\n"
+  printf "  2. Cloudflare DNS     : A record for %s -> Lightsail Static IP\n" "$DOMAIN"
   if [ "$TLS_MODE" = "auto" ]; then
-    printf "  3. Cloudflare SSL : 选 Full（不要选 Flexible；首次签发后也可切 Full (strict)）\n"
+    printf "  3. Cloudflare SSL/TLS : Full (do NOT use Flexible)\n"
   else
-    printf "  3. Cloudflare SSL : 选 Full (strict)\n"
+    printf "  3. Cloudflare SSL/TLS : Full (strict)\n"
   fi
   if [ "$PROTOCOL" = "vless-grpc" ]; then
-    printf "  4. Cloudflare Network: 已开启 gRPC\n"
+    printf "  4. Cloudflare Network : Enable gRPC\n"
   else
-    printf "  4. Cloudflare Network: 已开启 WebSockets\n"
+    printf "  4. Cloudflare Network : Enable WebSockets\n"
   fi
-  printf "\n完整配置（含 Clash Meta YAML）已保存至: %s\n\n" "$CLIENT_INFO_FILE"
+  printf "\nFull client config (incl. Clash Meta YAML) saved to: %s\n\n" "$CLIENT_INFO_FILE"
 }
 
 # ------------------------------------------------------------------------------
@@ -692,7 +703,7 @@ install_system_deps() {
     return 0
   fi
 
-  log_info "安装基础依赖: ${need_pkgs[*]}"
+  log_info "Installing dependencies: ${need_pkgs[*]}"
   if command -v apt-get >/dev/null 2>&1; then
     DEBIAN_FRONTEND=noninteractive apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${need_pkgs[@]}" ca-certificates || true
@@ -702,14 +713,14 @@ install_system_deps() {
     yum install -y -q "${need_pkgs[@]}" ca-certificates || true
   fi
 
-  command -v curl >/dev/null 2>&1 || die "缺少 curl，请手动安装后重试"
-  command -v unzip >/dev/null 2>&1 || die "缺少 unzip，请手动安装后重试"
+  command -v curl >/dev/null 2>&1 || die "curl is required; please install curl and retry"
+  command -v unzip >/dev/null 2>&1 || die "unzip is required; please install unzip and retry"
 }
 
 install_xray() {
   local force="${1:-false}"
   if [ "$force" != "true" ] && [ -x "$XRAY_BIN" ]; then
-    log_info "已检测到 Xray: $("$XRAY_BIN" version | head -n 1)"
+    log_info "Found existing Xray: $("$XRAY_BIN" version | head -n 1)"
     return 0
   fi
 
@@ -721,21 +732,21 @@ install_xray() {
   esac
   url="https://github.com/XTLS/Xray-core/releases/latest/download/${asset}"
   tmp_dir="$(mktemp -d)"
-  trap 'rm -rf "$tmp_dir"' RETURN
+  CLEANUP_DIRS+=("$tmp_dir")
 
-  log_info "下载官方 Xray-core (${arch})..."
+  log_info "Downloading official Xray-core (${arch})..."
   curl -fL --retry 3 --connect-timeout 15 -o "$tmp_dir/xray.zip" "$url" \
-    || die "下载 Xray-core 失败: $url"
+    || die "Failed to download Xray-core: $url"
 
   unzip -qo "$tmp_dir/xray.zip" -d "$tmp_dir/unpack"
-  [ -f "$tmp_dir/unpack/xray" ] || die "解压 Xray 压缩包后未找到 xray 可执行文件"
+  [ -f "$tmp_dir/unpack/xray" ] || die "xray binary missing in archive"
 
   install -m 755 "$tmp_dir/unpack/xray" "$XRAY_BIN"
   mkdir -p /usr/local/share/xray
   [ -f "$tmp_dir/unpack/geoip.dat" ] && install -m 644 "$tmp_dir/unpack/geoip.dat" /usr/local/share/xray/geoip.dat
   [ -f "$tmp_dir/unpack/geosite.dat" ] && install -m 644 "$tmp_dir/unpack/geosite.dat" /usr/local/share/xray/geosite.dat
 
-  log_ok "Xray-core 安装完成: $("$XRAY_BIN" version | head -n 1)"
+  log_ok "Xray-core installed: $("$XRAY_BIN" version | head -n 1)"
 }
 
 caddy_has_cf_dns() {
@@ -749,50 +760,50 @@ install_caddy() {
 
   if [ "$force" != "true" ] && [ -x "$CADDY_BIN" ]; then
     if [ "$need_cf" = "false" ] || caddy_has_cf_dns; then
-      log_info "已检测到 Caddy: $("$CADDY_BIN" version)"
+      log_info "Found existing Caddy: $("$CADDY_BIN" version)"
       return 0
     fi
-    log_info "当前 Caddy 不含 Cloudflare DNS 模块，准备切换为带 cloudflare 模块的官方版本..."
+    log_info "Current Caddy lacks Cloudflare DNS module; switching to official build with cloudflare module..."
   fi
 
   local arch url tmp_dir
   arch="$(detect_arch)"
   tmp_dir="$(mktemp -d)"
-  trap 'rm -rf "$tmp_dir"' RETURN
+  CLEANUP_DIRS+=("$tmp_dir")
 
   if [ "$need_cf" = "true" ]; then
     url="https://caddyserver.com/api/download?os=linux&arch=${arch}&p=github.com/caddy-dns/cloudflare"
-    log_info "下载含 Cloudflare DNS 模块的官方 Caddy (${arch})..."
+    log_info "Downloading official Caddy with Cloudflare DNS module (${arch})..."
     curl -fL --retry 3 --connect-timeout 20 -o "$tmp_dir/caddy" "$url" \
-      || die "下载带 Cloudflare 模块的 Caddy 失败: $url"
+      || die "Failed to download Caddy with Cloudflare DNS module: $url"
     chmod 755 "$tmp_dir/caddy"
     if ! "$tmp_dir/caddy" list-modules 2>/dev/null | grep -q 'dns\.providers\.cloudflare'; then
-      die "下载的 Caddy 二进制缺少 dns.providers.cloudflare 模块"
+      die "Downloaded Caddy binary does not include dns.providers.cloudflare"
     fi
     install -m 755 "$tmp_dir/caddy" "$CADDY_BIN"
   else
     url="https://caddyserver.com/api/download?os=linux&arch=${arch}"
-    log_info "下载官方 Caddy 2 (${arch})..."
+    log_info "Downloading official Caddy 2 (${arch})..."
     if curl -fL --retry 2 --connect-timeout 15 -o "$tmp_dir/caddy" "$url"; then
       chmod 755 "$tmp_dir/caddy"
       install -m 755 "$tmp_dir/caddy" "$CADDY_BIN"
     else
-      log_warn "Caddy 官方下载 API 暂时不可用，回退到 GitHub Releases..."
+      log_warn "Caddy download API unavailable; falling back to GitHub Releases..."
       local tag gh_url
       tag="$(curl -fsSL https://api.github.com/repos/caddyserver/caddy/releases/latest \
         | grep -m1 '"tag_name"' | sed -E 's/.*"([^"]+)".*/\1/')"
-      [ -n "$tag" ] || die "无法获取 Caddy 最新版本号"
+      [ -n "$tag" ] || die "Failed to resolve latest Caddy version"
       local ver="${tag#v}"
       gh_url="https://github.com/caddyserver/caddy/releases/download/${tag}/caddy_${ver}_linux_${arch}.tar.gz"
       curl -fL --retry 3 --connect-timeout 15 -o "$tmp_dir/caddy.tar.gz" "$gh_url" \
-        || die "从 GitHub 下载 Caddy 失败: $gh_url"
+        || die "Failed to download Caddy from GitHub: $gh_url"
       tar -xzf "$tmp_dir/caddy.tar.gz" -C "$tmp_dir" caddy
       install -m 755 "$tmp_dir/caddy" "$CADDY_BIN"
     fi
   fi
 
   mkdir -p /var/lib/v2rayserver/caddy /var/lib/v2rayserver/caddy-config
-  log_ok "Caddy 安装完成: $("$CADDY_BIN" version)"
+  log_ok "Caddy installed: $("$CADDY_BIN" version)"
 }
 
 install_global_symlink() {
@@ -813,7 +824,7 @@ check_ports() {
   for port in 80 443; do
     proc="$(ss -ltnp "sport = :${port}" 2>/dev/null | awk 'NR>1 {print $NF}' | head -n 1 || true)"
     if [ -n "$proc" ] && [[ "$proc" != *"caddy"* ]]; then
-      die "端口 ${port} 已被其他进程占用: ${proc}。请先停止占用该端口的服务（如 nginx / apache2）后再重试。"
+      die "Port ${port} is already in use by: ${proc}. Stop that service (e.g. nginx/apache2) and retry."
     fi
   done
 }
@@ -829,7 +840,7 @@ check_lightsail_memory() {
 
   if [ "$mem_mb" -lt 1200 ] && [ "$swap_kb" -eq 0 ]; then
     if [ "$setup_swap" = "true" ]; then
-      log_info "检测到低内存实例 (${mem_mb}MB) 且无 Swap，正在创建 1GB Swap..."
+      log_info "Low memory instance detected (${mem_mb}MB) with no swap; creating 1GB swapfile..."
       if [ ! -f /swapfile ]; then
         fallocate -l 1G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none
         chmod 600 /swapfile
@@ -838,21 +849,21 @@ check_lightsail_memory() {
         if ! grep -q '^/swapfile ' /etc/fstab; then
           echo '/swapfile none swap sw 0 0' >> /etc/fstab
         fi
-        log_ok "1GB Swap 创建并启用完成"
+        log_ok "1GB swapfile enabled"
       fi
     else
-      log_warn "检测到 Lightsail 低内存实例 (${mem_mb}MB) 且未开启 Swap；如需防止系统升级时 OOM，可追加 --setup-swap"
+      log_warn "Low memory instance (${mem_mb}MB) with no swap. Pass --setup-swap to create a 1GB swapfile."
     fi
   fi
 }
 
 validate_rendered_configs() {
-  log_info "校验 Xray 与 Caddy 配置文件..."
+  log_info "Validating Xray and Caddy configs..."
   "$XRAY_BIN" run -test -c "$GENERATED_DIR/config.json" >/dev/null \
-    || die "Xray 配置校验失败，请检查 $GENERATED_DIR/config.json"
+    || die "Xray config validation failed: $GENERATED_DIR/config.json"
   "$CADDY_BIN" validate --config "$GENERATED_DIR/Caddyfile" --adapter caddyfile >/dev/null \
-    || die "Caddyfile 校验失败，请检查 $GENERATED_DIR/Caddyfile"
-  log_ok "配置校验通过"
+    || die "Caddyfile validation failed: $GENERATED_DIR/Caddyfile"
+  log_ok "Config validation passed"
 }
 
 apply_and_start_services() {
@@ -875,13 +886,13 @@ apply_and_start_services() {
   sleep 1
   if ! systemctl is-active --quiet "$XRAY_SERVICE"; then
     journalctl -u "$XRAY_SERVICE" -n 20 --no-pager >&2 || true
-    die "Xray 服务启动失败"
+    die "Xray service failed to start"
   fi
   if ! systemctl is-active --quiet "$CADDY_SERVICE"; then
     journalctl -u "$CADDY_SERVICE" -n 20 --no-pager >&2 || true
-    die "Caddy 服务启动失败"
+    die "Caddy service failed to start"
   fi
-  log_ok "Xray 与 Caddy 服务已启动并运行正常"
+  log_ok "Xray and Caddy services are running"
 }
 
 # ------------------------------------------------------------------------------
@@ -894,25 +905,25 @@ parse_common_flags() {
 
   while [ $# -gt 0 ]; do
     case "$1" in
-      --domain)       DOMAIN="${2:?--domain 需要参数}"; shift 2 ;;
-      --protocol)     PROTOCOL="${2:?--protocol 需要参数}"; shift 2 ;;
-      --tls-mode)     TLS_MODE="${2:?--tls-mode 需要参数}"; shift 2 ;;
-      --cdn-host)     CLIENT_HOST="${2:?--cdn-host 需要参数}"; shift 2 ;;
-      --email)        ACME_EMAIL="${2:?--email 需要参数}"; shift 2 ;;
-      --cf-token)     CF_API_TOKEN="${2:?--cf-token 需要参数}"; shift 2 ;;
-      --health-path)  HEALTH_PATH="${2:?--health-path 需要参数}"; shift 2 ;;
-      --uuid)         UUID="${2:?--uuid 需要参数}"; shift 2 ;;
-      --ws-path)      WS_PATH="${2:?--ws-path 需要参数}"; shift 2 ;;
-      --grpc-service) GRPC_SERVICE="${2:?--grpc-service 需要参数}"; shift 2 ;;
-      --early-data)   WS_EARLY_DATA="${2:?--early-data 需要参数}"; shift 2 ;;
-      --remark)       NODE_REMARK="${2:?--remark 需要参数}"; shift 2 ;;
-      --port)         INTERNAL_PORT="${2:?--port 需要参数}"; shift 2 ;;
-      --origin-cert)  ORIGIN_CERT_FILE="${2:?--origin-cert 需要参数}"; shift 2 ;;
-      --origin-key)   ORIGIN_KEY_FILE="${2:?--origin-key 需要参数}"; shift 2 ;;
+      --domain)       DOMAIN="${2:?--domain requires a value}"; shift 2 ;;
+      --protocol)     PROTOCOL="${2:?--protocol requires a value}"; shift 2 ;;
+      --tls-mode)     TLS_MODE="${2:?--tls-mode requires a value}"; shift 2 ;;
+      --cdn-host)     CLIENT_HOST="${2:?--cdn-host requires a value}"; shift 2 ;;
+      --email)        ACME_EMAIL="${2:?--email requires a value}"; shift 2 ;;
+      --cf-token)     CF_API_TOKEN="${2:?--cf-token requires a value}"; shift 2 ;;
+      --health-path)  HEALTH_PATH="${2:?--health-path requires a value}"; shift 2 ;;
+      --uuid)         UUID="${2:?--uuid requires a value}"; shift 2 ;;
+      --ws-path)      WS_PATH="${2:?--ws-path requires a value}"; shift 2 ;;
+      --grpc-service) GRPC_SERVICE="${2:?--grpc-service requires a value}"; shift 2 ;;
+      --early-data)   WS_EARLY_DATA="${2:?--early-data requires a value}"; shift 2 ;;
+      --remark)       NODE_REMARK="${2:?--remark requires a value}"; shift 2 ;;
+      --port)         INTERNAL_PORT="${2:?--port requires a value}"; shift 2 ;;
+      --origin-cert)  ORIGIN_CERT_FILE="${2:?--origin-cert requires a value}"; shift 2 ;;
+      --origin-key)   ORIGIN_KEY_FILE="${2:?--origin-key requires a value}"; shift 2 ;;
       --reset)        RESET_SECRETS="true"; shift ;;
       --setup-swap)   SETUP_SWAP="true"; shift ;;
       -h|--help)      usage; exit 0 ;;
-      *)              die "未知参数: $1（使用 --help 查看用法）" ;;
+      *)              die "Unknown option: $1 (run with --help)" ;;
     esac
   done
 
@@ -952,14 +963,14 @@ cmd_render() {
   validate_config
   save_env
   render_all
-  log_ok "已渲染配置文件至: $GENERATED_DIR 与 $CLIENT_INFO_FILE"
+  log_ok "Rendered configs to $GENERATED_DIR and $CLIENT_INFO_FILE"
 }
 
 cmd_domain() {
   require_root "domain"
   require_linux_systemd
   local new_domain="${1:-}"
-  [ -n "$new_domain" ] || die "用法: sudo v2rayserver domain <新域名>"
+  [ -n "$new_domain" ] || die "Usage: sudo v2rayserver domain <new.domain.com>"
 
   load_env
   DOMAIN="$new_domain"
@@ -970,7 +981,7 @@ cmd_domain() {
   save_env
   render_all
   apply_and_start_services "true"
-  log_ok "域名已切换为: $DOMAIN"
+  log_ok "Domain updated to: $DOMAIN"
   show_info
 }
 
@@ -978,7 +989,7 @@ cmd_protocol() {
   require_root "protocol"
   require_linux_systemd
   local new_proto="${1:-}"
-  [ -n "$new_proto" ] || die "用法: sudo v2rayserver protocol <vless-ws|vmess-ws|vless-grpc|trojan-ws>"
+  [ -n "$new_proto" ] || die "Usage: sudo v2rayserver protocol <vless-ws|vmess-ws|vless-grpc|trojan-ws>"
 
   load_env
   PROTOCOL="$new_proto"
@@ -989,7 +1000,7 @@ cmd_protocol() {
   save_env
   render_all
   apply_and_start_services "true"
-  log_ok "协议已切换为: $PROTOCOL"
+  log_ok "Protocol switched to: $PROTOCOL"
   show_info
 }
 
@@ -997,7 +1008,7 @@ cmd_tls() {
   require_root "tls"
   require_linux_systemd
   local new_mode="${1:-}"
-  [ -n "$new_mode" ] || die "用法: sudo v2rayserver tls <auto|origin|cf-dns> [--cf-token xxx] [--email xxx]"
+  [ -n "$new_mode" ] || die "Usage: sudo v2rayserver tls <auto|origin|cf-dns> [--cf-token xxx] [--email xxx]"
   shift
 
   load_env
@@ -1011,22 +1022,22 @@ cmd_tls() {
   save_env
   render_all
   apply_and_start_services "false"
-  log_ok "TLS 模式已切换为: $TLS_MODE"
+  log_ok "TLS mode switched to: $TLS_MODE"
   show_info
 }
 
 cmd_cdn() {
   local new_cdn="${1:-}"
-  [ -n "$new_cdn" ] || die "用法: v2rayserver cdn <优选IP或域名|reset>"
+  [ -n "$new_cdn" ] || die "Usage: v2rayserver cdn <preferred-host-or-ip|reset>"
 
   load_env
-  [ -n "${DOMAIN:-}" ] || die "尚未初始化配置，请先执行 up"
+  [ -n "${DOMAIN:-}" ] || die "Not initialized yet; run 'up' first"
   if [ "$new_cdn" = "reset" ] || [ "$new_cdn" = "clear" ]; then
     CLIENT_HOST=""
-    log_ok "已清除优选地址，恢复默认使用域名: $DOMAIN"
+    log_ok "Cleared custom CDN host; restored default domain: $DOMAIN"
   else
     CLIENT_HOST="$new_cdn"
-    log_ok "已设置客户端连接优选地址: $CLIENT_HOST（Host/SNI 保持 $DOMAIN）"
+    log_ok "Set client CDN host to: $CLIENT_HOST (Host/SNI remains $DOMAIN)"
   fi
   ensure_defaults
   validate_config
@@ -1038,19 +1049,19 @@ cmd_cdn() {
 cmd_status() {
   require_linux_systemd
   load_env
-  printf "${C_BOLD}=== 当前配置 ===${C_RESET}\n"
-  printf "  域名     : %s\n" "${DOMAIN:-未配置}"
-  printf "  协议     : %s\n" "${PROTOCOL:-未配置}"
-  printf "  TLS 模式 : %s\n" "${TLS_MODE:-未配置}"
-  printf "  状态页   : https://%s/\n\n" "${DOMAIN:-<domain>}"
+  printf "${C_BOLD}=== Current Config ===${C_RESET}\n"
+  printf "  Domain      : %s\n" "${DOMAIN:-not configured}"
+  printf "  Protocol    : %s\n" "${PROTOCOL:-not configured}"
+  printf "  TLS Mode    : %s\n" "${TLS_MODE:-not configured}"
+  printf "  Status Page : https://%s/\n\n" "${DOMAIN:-<domain>}"
 
-  printf "${C_BOLD}=== 服务状态 ===${C_RESET}\n"
+  printf "${C_BOLD}=== Services ===${C_RESET}\n"
   printf "  %-28s : %s\n" "$XRAY_SERVICE" "$(systemctl is-active "$XRAY_SERVICE" 2>/dev/null || echo inactive)"
   printf "  %-28s : %s\n" "$CADDY_SERVICE" "$(systemctl is-active "$CADDY_SERVICE" 2>/dev/null || echo inactive)"
 
   if command -v ss >/dev/null 2>&1; then
-    printf "\n${C_BOLD}=== 端口监听 ===${C_RESET}\n"
-    ss -ltnp | grep -E "(:80 |:443 |:${INTERNAL_PORT:-10000} )" || echo "  (未检测到相关监听端口)"
+    printf "\n${C_BOLD}=== Listening Ports ===${C_RESET}\n"
+    ss -ltnp | grep -E "(:80 |:443 |:${INTERNAL_PORT:-10000} )" || echo "  (none detected)"
   fi
 }
 
@@ -1061,7 +1072,7 @@ cmd_logs() {
     caddy) journalctl -u "$CADDY_SERVICE" -n 50 -f ;;
     xray)  journalctl -u "$XRAY_SERVICE" -n 50 -f ;;
     all)   journalctl -u "$CADDY_SERVICE" -u "$XRAY_SERVICE" -n 50 -f ;;
-    *)     die "用法: v2rayserver logs [caddy|xray|all]" ;;
+    *)     die "Usage: v2rayserver logs [caddy|xray|all]" ;;
   esac
 }
 
@@ -1080,7 +1091,7 @@ cmd_update() {
     render_all
     apply_and_start_services "false"
   fi
-  log_ok "内核与反向代理已更新至最新版本"
+  log_ok "Updated Xray-core and Caddy to latest versions"
 }
 
 cmd_bbr() {
@@ -1090,11 +1101,11 @@ cmd_bbr() {
   local current
   current="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo unknown)"
   if [ "$current" = "bbr" ]; then
-    log_ok "TCP BBR 已经处于开启状态"
+    log_ok "TCP BBR is already enabled"
     return 0
   fi
 
-  log_info "正在开启 Linux TCP BBR..."
+  log_info "Enabling Linux TCP BBR..."
   cat >/etc/sysctl.d/99-v2rayserver-bbr.conf <<'EOF'
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
@@ -1103,9 +1114,9 @@ EOF
 
   current="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo unknown)"
   if [ "$current" = "bbr" ]; then
-    log_ok "TCP BBR 已成功开启"
+    log_ok "TCP BBR enabled successfully"
   else
-    log_warn "当前内核拥塞控制仍为 ${current}，可能需要升级内核或重启实例"
+    log_warn "Current congestion control is ${current}; kernel upgrade or reboot may be needed"
   fi
 }
 
@@ -1118,61 +1129,60 @@ cmd_uninstall() {
     purge="true"
   fi
 
-  log_info "停止并移除 systemd 服务..."
+  log_info "Stopping and removing systemd services..."
   systemctl stop "$CADDY_SERVICE" "$XRAY_SERVICE" 2>/dev/null || true
   systemctl disable "$CADDY_SERVICE" "$XRAY_SERVICE" 2>/dev/null || true
   rm -f "$SYSTEMD_DIR/$CADDY_SERVICE" "$SYSTEMD_DIR/$XRAY_SERVICE" "$GLOBAL_CMD"
   systemctl daemon-reload
 
   if [ "$purge" = "true" ]; then
-    log_info "清理二进制文件、证书缓存与生成配置..."
+    log_info "Removing binaries, cert state, and generated configs..."
     rm -f "$XRAY_BIN" "$CADDY_BIN" /etc/sysctl.d/99-v2rayserver-bbr.conf
     rm -rf /var/lib/v2rayserver /usr/local/share/xray "$GENERATED_DIR" "$OUTPUT_DIR" "$ENV_FILE"
   fi
 
-  log_ok "卸载完成（如需彻底删除项目目录，请手动执行 rm -rf $PROJECT_DIR）"
+  log_ok "Uninstall complete (remove project dir manually if needed: rm -rf $PROJECT_DIR)"
 }
 
 usage() {
   cat <<'EOF'
 V2RayServer (AWS Lightsail + Cloudflare CDN + Caddy 2 + Xray-core)
 
-用法:
+Usage:
   sudo ./v2ray.sh <command> [options]
-  (安装后可在任意目录直接使用: sudo v2rayserver <command> [options])
+  (After install: sudo v2rayserver <command> [options])
 
-常用命令:
-  up --domain <域名> [选项]     一键安装、渲染配置、启动服务并输出 URL 和二维码
-  domain <新域名>              一键更换域名并热重载 Caddy 签发新证书
-  protocol <协议>              切换协议 (vless-ws | vmess-ws | vless-grpc | trojan-ws)
-  tls <模式> [选项]            切换证书模式 (auto | origin | cf-dns)
-  cdn <优选IP或域名|reset>     设置/重置客户端连接优选地址（Host/SNI 保持原域名）
-  info                         重新显示客户端分享链接、二维码与 Clash 配置
-  status                       查看服务运行状态与端口监听
-  logs [caddy|xray|all]        查看实时运行日志
-  update                       升级 Xray-core 与 Caddy 至最新版本
-  bbr                          一键开启 Linux TCP BBR 网络加速
-  render --domain <域名> [...] 仅渲染配置与客户端信息（不启动服务，可用于本地测试）
-  uninstall [--purge]          停止并卸载服务（加 --purge 同步清理二进制与证书数据）
+Commands:
+  up --domain <host> [opts]    Install binaries, render configs, start services, print URL & QR
+  domain <new.domain.com>      Switch domain and reload Caddy for new HTTPS cert
+  protocol <proto>             Switch protocol (vless-ws | vmess-ws | vless-grpc | trojan-ws)
+  tls <mode> [opts]            Switch TLS mode (auto | origin | cf-dns)
+  cdn <host-or-ip|reset>       Set/reset preferred Cloudflare host/IP for client links
+  info                         Show share URL, QR code, and Clash Meta YAML
+  status                       Show service status and listening ports
+  logs [caddy|xray|all]        Stream live service logs
+  update                       Update Xray-core and Caddy binaries
+  bbr                          Enable Linux TCP BBR congestion control
+  render --domain <host> [...] Render configs locally without starting systemd services
+  uninstall [--purge]          Stop/remove services (add --purge to remove binaries & data)
 
-up / render 常用选项:
-  --domain <host>              你的域名（必填）
-  --protocol <name>            vless-ws (默认) | vmess-ws | vless-grpc | trojan-ws
-  --tls-mode <mode>            auto (默认) | origin | cf-dns
-  --cdn-host <host/ip>         Cloudflare 优选 IP 或优选域名（可选）
-  --health-path <path>         静态页端侧探测路径（默认 /healthz）
-  --email <addr>               ACME 证书通知邮箱（可选）
-  --cf-token <token>           Cloudflare API Token（仅 tls-mode=cf-dns 需要）
-  --early-data <bytes>         WebSocket Early Data（如 2048，默认 0 关闭）
-  --remark <name>              自定义节点备注名
-  --reset                      重新随机生成 UUID 与路径
-  --setup-swap                 低内存 Lightsail 自动创建 1GB Swap
+Common options:
+  --domain <host>              Your domain name (required on first run)
+  --protocol <name>            vless-ws (default) | vmess-ws | vless-grpc | trojan-ws
+  --tls-mode <mode>            auto (default) | origin | cf-dns
+  --cdn-host <host/ip>         Cloudflare preferred IP or domain (optional)
+  --health-path <path>         Client-side status probe path (default /healthz)
+  --email <addr>               ACME email (optional)
+  --cf-token <token>           Cloudflare API Token (required for tls-mode=cf-dns)
+  --early-data <bytes>         WebSocket Early Data (e.g. 2048, default 0)
+  --remark <name>              Custom node remark
+  --reset                      Regenerate random UUID and paths
+  --setup-swap                 Create 1GB swapfile on low-memory Lightsail instances
 
-示例:
-  sudo ./v2ray.sh up --domain proxy.example.com
-  sudo ./v2ray.sh up --domain proxy.example.com --protocol vless-grpc --tls-mode origin
-  sudo ./v2ray.sh up --domain proxy.example.com --cdn-host cf.example.com
-  sudo v2rayserver domain new.example.com
+Examples:
+  sudo ./v2ray.sh up --domain bytefly.fyi
+  sudo ./v2ray.sh up --domain proxy.bytefly.fyi --protocol vless-grpc --tls-mode origin
+  sudo v2rayserver domain new.bytefly.fyi
 EOF
 }
 
@@ -1194,7 +1204,7 @@ main() {
     render)    cmd_render "$@" ;;
     uninstall) cmd_uninstall "$@" ;;
     help|-h|--help) usage ;;
-    *)         die "未知子命令: $cmd（运行 $0 help 查看帮助）" ;;
+    *)         die "Unknown command: $cmd (run '$0 help')" ;;
   esac
 }
 

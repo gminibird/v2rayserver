@@ -103,7 +103,7 @@ done
 
 echo "==> 3. Testing cdn reset and info command..."
 "$SCRIPT" cdn reset >/dev/null
-grep -q '连接地址 (Server): node.example.com:443' "$TMP_WORK/repo/output/client-info.txt" \
+grep -q 'Server Address:    node.example.com:443' "$TMP_WORK/repo/output/client-info.txt" \
   || fail "cdn reset did not restore DOMAIN"
 "$SCRIPT" info >/dev/null
 pass "cdn reset and info output succeeded"
