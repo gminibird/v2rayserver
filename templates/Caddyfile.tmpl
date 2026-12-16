@@ -1,5 +1,11 @@
 {
 	admin 127.0.0.1:2019
+	servers {
+		timeouts {
+			read_body_idle -1s
+			write_idle -1s
+		}
+	}
 __GLOBAL_EMAIL_LINE__
 }
 

@@ -57,6 +57,8 @@ for proto in vless-ws vmess-ws vless-grpc trojan-ws; do
 
     # Validate Caddyfile
     grep -q 'node.example.com' "$caddy" || fail "Domain missing in Caddyfile"
+    grep -q 'read_body_idle -1s' "$caddy" || fail "Missing read_body_idle disable in Caddyfile"
+    grep -q 'write_idle -1s' "$caddy" || fail "Missing write_idle disable in Caddyfile"
     grep -q 'handle /api/ping' "$caddy" || fail "Health path missing in Caddyfile"
     grep -q '__' "$caddy" && fail "Unreplaced placeholder in $caddy"
     case "$tls" in
