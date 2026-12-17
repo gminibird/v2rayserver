@@ -1153,29 +1153,40 @@ cmd_update() {
 
 enable_bbr() {
   if ! command -v sysctl >/dev/null 2>&1; then
-    log_warn "sysctl not found; skipping TCP BBR setup"
+    log_warn "sysctl not found; skipping TCP BBR/network tuning"
     return 0
   fi
 
-  local current
-  current="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo unknown)"
-  if [ "$current" = "bbr" ]; then
-    log_ok "TCP BBR is already enabled"
-    return 0
-  fi
-
-  log_info "Enabling Linux TCP BBR..."
-  cat >/etc/sysctl.d/99-v2rayserver-bbr.conf <<'EOF'
+  local conf_file="/etc/sysctl.d/99-v2rayserver-bbr.conf"
+  local desired
+  desired="$(cat <<'EOF'
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
+net.ipv4.tcp_slow_start_after_idle = 0
+net.ipv4.tcp_mtu_probing = 1
+net.ipv4.tcp_fastopen = 3
 EOF
+)"
+
+  local current_cc current_ssai
+  current_cc="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo unknown)"
+  current_ssai="$(sysctl -n net.ipv4.tcp_slow_start_after_idle 2>/dev/null || echo unknown)"
+
+  if [ -f "$conf_file" ] && [ "$(cat "$conf_file")" = "$desired" ] && [ "$current_cc" = "bbr" ] && [ "$current_ssai" = "0" ]; then
+    log_ok "TCP BBR and network tuning already applied (bbr, slow_start_after_idle=0)"
+    return 0
+  fi
+
+  log_info "Applying Linux TCP BBR and latency tuning..."
+  printf '%s\n' "$desired" >"$conf_file"
   sysctl --system >/dev/null 2>&1 || true
 
-  current="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo unknown)"
-  if [ "$current" = "bbr" ]; then
-    log_ok "TCP BBR enabled successfully"
+  current_cc="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo unknown)"
+  current_ssai="$(sysctl -n net.ipv4.tcp_slow_start_after_idle 2>/dev/null || echo unknown)"
+  if [ "$current_cc" = "bbr" ]; then
+    log_ok "TCP tuning applied (congestion=${current_cc}, slow_start_after_idle=${current_ssai})"
   else
-    log_warn "Current congestion control is ${current}; kernel upgrade or reboot may be needed"
+    log_warn "Current congestion control is ${current_cc} (slow_start_after_idle=${current_ssai}); kernel upgrade or reboot may be needed"
   fi
 }
 
